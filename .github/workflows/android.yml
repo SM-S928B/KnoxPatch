@@ -70,3 +70,48 @@ jobs:
       with:
         name: Signed app bundle
         path: app/build/outputs/apk
+
+  publish:
+    name: Publish GitHub prerelease
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - name: Download build artifact
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: Signed app bundle
+        path: release-assets
+
+    - name: Publish release assets
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        shopt -s nullglob
+        apks=(release-assets/*/release/*.apk)
+        enhancer=release-assets/KnoxPatch-Enhancer.zip
+        if (( ${#apks[@]} == 0 )) || [[ ! -f "$enhancer" ]]; then
+          echo "::error::The build artifact must contain release APKs and KnoxPatch-Enhancer.zip."
+          exit 1
+        fi
+
+        tag="ci-${GITHUB_RUN_NUMBER}"
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+        if is_draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null); then
+          if [[ "$is_draft" == true ]]; then
+            gh release upload "$tag" "${apks[@]}" "$enhancer" --clobber
+            gh release edit "$tag" --draft=false
+          fi
+        else
+          gh release create "$tag" "${apks[@]}" "$enhancer" \
+            --target "$GITHUB_SHA" \
+            --title "KnoxPatch CI #$GITHUB_RUN_NUMBER" \
+            --prerelease \
+            --notes "Built by [Android CI]($run_url). Without a configured release key, the APKs use Gradle's debug signing key."
+        fi
